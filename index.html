@@ -127,10 +127,10 @@ label.chk{display:flex;gap:6px;align-items:center;white-space:nowrap;font-size:1
       <button class="tb" data-tool="pen" type="button">Stylo</button>
       <button class="tb" data-tool="hl" type="button">Surligneur</button>
       <button class="tb" data-tool="erase" type="button">Gomme</button>
-      <span class="sep pen-only"></span>
-      <span class="row pen-only" id="colors"></span>
-      <span class="row pen-only" id="sizes"></span>
-      <button class="tb pen-only" id="undo" type="button">Annuler le trait</button>
+      <span class="sep"></span>
+      <span class="row" id="colors"></span>
+      <span class="row" id="sizes"></span>
+      <button class="tb" id="undo" type="button">Annuler le trait</button>
       <label class="chk pen-only" for="finger"><input type="checkbox" id="finger"> Dessiner au doigt</label>
     </div>
   </div>
@@ -273,7 +273,21 @@ function growPaper(){let m=0;for(const s of strokes){const q=s.p.split(' ');for(
 /* ---------- dessin au stylet ---------- */
 let cur=null,scr=null;
 function pt(e){const r=paper.getBoundingClientRect(),k=r.width/W;return[+((e.clientX-r.left)/k).toFixed(1),+((e.clientY-r.top)/k).toFixed(1)]}
-function eraseAt(e){for(const[dx,dy]of[[0,0],[7,0],[-7,0],[0,7],[0,-7]]){const el=document.elementFromPoint(e.clientX+dx,e.clientY+dy);if(el&&el.tagName==='path'&&el.parentNode===svg){const i=el.dataset.i;el.remove();strokes=strokes.filter(s=>s.i!==i);cur.changed=true}}}
+const ptsCache=new Map();
+function ptsOf(s){let p=ptsCache.get(s.i);if(!p){p=parsePts(s.p);ptsCache.set(s.i,p)}return p}
+function segD(p,a,b){const dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy;let t=l?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/l:0;t=Math.max(0,Math.min(1,t));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)}
+/* Gomme : efface tout trait passant à moins de 10 unités du trajet de la gomme (calcul géométrique, fiable même sur trait fin). */
+function eraseAt(e){
+  const evs=e.getCoalescedEvents?e.getCoalescedEvents():[];
+  for(const ev of evs.length?evs:[e]){
+    const p=pt(ev),from=cur.last||p;cur.last=p;
+    const n=Math.max(1,Math.ceil(Math.hypot(p[0]-from[0],p[1]-from[1])/4));
+    for(let k=0;k<=n;k++){const c=[from[0]+(p[0]-from[0])*k/n,from[1]+(p[1]-from[1])*k/n];
+      strokes=strokes.filter(s=>{const q=ptsOf(s),r=10+(+s.w||2)/2;
+        for(let m=0;m<q.length;m++)if(segD(c,q[m],q[m+1]||q[m])<=r){const el=[...svg.children].find(x=>x.dataset.i===s.i);if(el)el.remove();cur.changed=true;return false}
+        return true})}
+  }
+}
 svg.addEventListener('pointerdown',e=>{
   if(e.pointerType==='touch'&&!S.finger){scr={id:e.pointerId,y:e.clientY,x:e.clientX};try{svg.setPointerCapture(e.pointerId)}catch(x){}return}
   if(cur)return;e.preventDefault();try{svg.setPointerCapture(e.pointerId)}catch(x){}
@@ -297,6 +311,22 @@ function endStroke(e){
   strokes.push({...c.st,p:c.pts.map(p=>p[0]+','+p[1]).join(' ')});inkTouch();
 }
 svg.addEventListener('pointerup',endStroke);svg.addEventListener('pointercancel',endStroke);
+/* Le stylet écrit directement sur la feuille, même en mode Clavier : le doigt garde la saisie et le défilement. */
+paper.addEventListener('pointerdown',e=>{
+  if(S.tool!=='text'||e.pointerType!=='pen'||cur||!S.pages[S.page])return;
+  if(e.target.closest&&e.target.closest('button,select,a,input[type=checkbox],input[type=date]'))return;
+  e.preventDefault();if(document.activeElement&&blocksEl.contains(document.activeElement))document.activeElement.blur();
+  try{paper.setPointerCapture(e.pointerId)}catch(x){}
+  const st={i:uid(),c:S.color,w:S.size,o:1},pts=[pt(e)];cur={id:e.pointerId,st,pts,auto:true,el:mkPath(st,pts)};svg.append(cur.el);
+},true);
+paper.addEventListener('pointermove',e=>{
+  if(!cur||!cur.auto||e.pointerId!==cur.id)return;e.preventDefault();
+  const evs=e.getCoalescedEvents?e.getCoalescedEvents():[];
+  for(const ev of evs.length?evs:[e]){const p=pt(ev),l=cur.pts[cur.pts.length-1];if(Math.hypot(p[0]-l[0],p[1]-l[1])>=.8)cur.pts.push(p)}
+  cur.el.setAttribute('d',dOf(cur.pts));
+});
+['pointerup','pointercancel'].forEach(t=>paper.addEventListener(t,e=>{if(cur&&cur.auto)endStroke(e)}));
+['touchstart','touchmove'].forEach(t=>paper.addEventListener(t,e=>{if(cur&&cur.auto&&e.cancelable)e.preventDefault()},{passive:false}));
 $('#undo').onclick=()=>{const s=strokes.pop();if(!s)return;const el=[...svg.children].find(p=>p.dataset.i===s.i);if(el)el.remove();inkTouch()};
 $('#finger').onchange=e=>S.finger=e.target.checked;
 
